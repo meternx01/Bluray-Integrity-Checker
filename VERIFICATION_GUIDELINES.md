@@ -49,11 +49,41 @@ ffmpeg -nostdin -v error -i <input.m2ts> -map 0 -c copy -f streamhash -hash sha2
 
 ## 5. `streamhash` v2 Parsing Contract
 Parse stdout line-by-line (trim whitespace, skip blank lines):
-- **Global header lines:** `#format: frame checksums`, `#version: 2`, `#hash: SHA256`
-- **Per-stream header metadata (optional Tier 2 cross-check):** `#<name> <streamIdx>: <value>` for `media_type`, `codec_id`, `dimensions`, `sar`, `sample_rate`, `channel_layout_name`
-- **Extradata lines:**
-  `#extradata <streamIdx>, <size>, <hexHash>` → key: `extradata:<streamIdx>`, value: `<size>:<hexHash.lowercase()>`
-- **Stream digest lines:** `<streamIdx>,<typeChar>,<ALGO>=<hexHash>` (e.g. `0,v,SHA256=…`) → key: `stream:<streamIdx>`, value: `<typeChar>:<ALGO>=<hexHash.lowercase()>`. Normalize to `StreamDigest(index, mediaType, algorithm, hash)`. Any unparseable non-`#` line is a `PARSE_ERR` (never silently skipped).
+Reference capture (`ffmpeg` n9.1, `STAR TREK TNG S2 D1` `00000.m2ts`, abridged; full fixture in `shared/src/jvmTest/resources/streamhash/`):
+
+```text
+#format: stream checksums
+#version: 2
+#hash: SHA256
+#extradata 0,                             127, d7fb8dfc…b18d
+#software: Lavf63.16.100
+#tb 0: 1/90000
+#media_type 0: video
+#codec_id 0: h264
+#dimensions 0: 1920x1080
+#sar 0: 1/1
+#tb 1: 1/90000
+#media_type 1: audio
+#codec_id 1: dts
+#sample_rate 1: 48000
+#channel_layout_name 1: 7.1
+#stream#, size, hash
+0,  5583436414, 316c9be4…7c1e
+1,  1616519380, 9f6bf751…fdbc2
+```
+
+- **Global header lines:** `#<name>: <value>` for `format`, `version`, `hash`, `software`.
+- **Per-stream header metadata (optional Tier 2 cross-check):** `#<name> <streamIdx>: <value>` for `tb`, `media_type`, `codec_id`, `dimensions`, `sar`, `sample_rate`, `channel_layout_name`.
+- **Extradata lines:** `#extradata <streamIdx>, <size>, <hexHash>` (variable padding around commas) → key: `extradata:<streamIdx>`, value: `<size>:<hexHash.lowercase()>`.
+- **Column header:** `#stream#, size, hash` (skipped; not metadata).
+- **Stream digest lines:** `<streamIdx>, <size>, <hexHash>` (variable padding around commas) → key: `stream:<streamIdx>`, value: `<size>:<hexHash.lowercase()>`. Normalize to `StreamDigest(index, size, hash)`; `size` is a `Long` (main video streams exceed 2 GiB).
+- **Validation (`PARSE_ERR`, never an exception or a silent skip):**
+  - any non-`#` line that is not a valid digest line;
+  - a malformed `#extradata` line (negative size, non-hex hash);
+  - an index outside `Int` range or a size outside `Long` range;
+  - a duplicate stream or extradata index;
+  - when `#hash: SHA256`, any digest that is not 64 hex chars;
+  - `0` digest keys.
 - **Comparison rule:** Build the union of all keys from both sides; any missing key or differing value is a `MISMATCH`.
 
 ## 6. Performance, Concurrency & Lifecycle Rules

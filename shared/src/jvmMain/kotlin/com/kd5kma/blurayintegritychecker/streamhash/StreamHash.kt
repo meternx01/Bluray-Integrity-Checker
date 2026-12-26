@@ -1,7 +1,7 @@
 package com.kd5kma.blurayintegritychecker.streamhash
 
-/** One `<idx>,<type>,<ALGO>=<hash>` line from `ffmpeg -f streamhash`. */
-data class StreamDigest(val index: Int, val mediaType: String, val algorithm: String, val hash: String)
+/** One `<idx>, <size>, <hash>` line following `#stream#, size, hash` in `ffmpeg -f streamhash` output. */
+data class StreamDigest(val index: Int, val size: Long, val hash: String)
 
 /** One `#extradata <idx>, <size>, <hash>` line. */
 data class ExtradataDigest(val index: Int, val size: Long, val hash: String)
@@ -14,7 +14,7 @@ data class StreamHashOutput(
 ) {
     fun digestKeys(): Map<String, String> =
         extradata.associate { "extradata:${it.index}" to "${it.size}:${it.hash}" } +
-            streams.associate { "stream:${it.index}" to "${it.mediaType}:${it.algorithm}=${it.hash}" }
+            streams.associate { "stream:${it.index}" to "${it.size}:${it.hash}" }
 }
 
 sealed interface ParseResult {
@@ -32,9 +32,12 @@ sealed interface CompareResult {
     data class ParseErr(val reason: String) : CompareResult
 }
 
-private val DIGEST = Regex("""^(\d+),(\w+),(\w+)=([0-9A-Fa-f]+)$""")
+private val DIGEST = Regex("""^(\d+)\s*,\s*(\d+)\s*,\s*([0-9A-Fa-f]+)$""")
+private val EXTRADATA = Regex("""^#extradata\s+(\d+)\s*,\s*(\d+)\s*,\s*([0-9A-Fa-f]+)$""")
 private val STREAM_HEADER = Regex("""^#(\w+)\s+(\d+):\s*(.*)$""")
-private val GLOBAL_HEADER = Regex("""^#(\w+):?\s*(.*)$""")
+private val GLOBAL_HEADER = Regex("""^#(\w+):\s*(.*)$""")
+private const val COLUMN_HEADER = "#stream#, size, hash"
+private const val SHA256_HEX_LENGTH = 64
 
 fun parseStreamHash(text: String): ParseResult = parseStreamHash(text.lineSequence())
 
@@ -45,17 +48,15 @@ fun parseStreamHash(lines: Sequence<String>): ParseResult {
 
     for (raw in lines) {
         val line = raw.trim()
-        if (line.isEmpty()) continue
+        if (line.isEmpty() || line == COLUMN_HEADER) continue
 
         if (line.startsWith("#extradata")) {
-            val parts = line.removePrefix("#extradata").split(',').map { it.trim() }
-            val index = parts.getOrNull(0)?.toIntOrNull()
-            val size = parts.getOrNull(1)?.toLongOrNull()
-            val hash = parts.getOrNull(2)?.substringAfter('=')?.lowercase()
-            if (parts.size != 3 || index == null || size == null || hash.isNullOrEmpty()) {
-                return ParseResult.Error("malformed extradata line: $line")
-            }
-            extradata += ExtradataDigest(index, size, hash)
+            val m = EXTRADATA.matchEntire(line)
+            val index = m?.groupValues?.get(1)?.toIntOrNull()
+            val size = m?.groupValues?.get(2)?.toLongOrNull()
+            if (index == null || size == null) return ParseResult.Error("malformed extradata line: $line")
+            if (extradata.any { it.index == index }) return ParseResult.Error("duplicate extradata index: $line")
+            extradata += ExtradataDigest(index, size, m.groupValues[3].lowercase())
             continue
         }
 
@@ -70,16 +71,19 @@ fun parseStreamHash(lines: Sequence<String>): ParseResult {
         }
 
         // Never skip a digest line we can't read: a silently dropped stream could turn into a false MATCH.
-        val m = DIGEST.matchEntire(line) ?: return ParseResult.Error("malformed digest line: $line")
-        streams += StreamDigest(
-            index = m.groupValues[1].toInt(),
-            mediaType = m.groupValues[2],
-            algorithm = m.groupValues[3].uppercase(),
-            hash = m.groupValues[4].lowercase(),
-        )
+        val m = DIGEST.matchEntire(line)
+        val index = m?.groupValues?.get(1)?.toIntOrNull()
+        val size = m?.groupValues?.get(2)?.toLongOrNull()
+        if (index == null || size == null) return ParseResult.Error("malformed digest line: $line")
+        if (streams.any { it.index == index }) return ParseResult.Error("duplicate stream index: $line")
+        streams += StreamDigest(index, size, m.groupValues[3].lowercase())
     }
 
     if (extradata.isEmpty() && streams.isEmpty()) return ParseResult.Error("no digests")
+    if (header["hash"].equals("SHA256", ignoreCase = true)) {
+        val bad = (extradata.map { it.hash } + streams.map { it.hash }).firstOrNull { it.length != SHA256_HEX_LENGTH }
+        if (bad != null) return ParseResult.Error("not a SHA-256 digest: $bad")
+    }
     return ParseResult.Ok(StreamHashOutput(header, extradata, streams))
 }
 
