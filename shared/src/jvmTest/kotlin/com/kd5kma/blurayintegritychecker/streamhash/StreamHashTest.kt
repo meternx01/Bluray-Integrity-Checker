@@ -234,6 +234,15 @@ class StreamHashTest {
     }
 
     @Test
+    fun duplicateHashHeaderIsParseErr() {
+        // A later SHA256 header must not launder an earlier MD5 one past validation.
+        err("#hash: MD5\n#hash: SHA256\n0, 10, $v", "duplicate #hash header")
+        err("#hash: SHA256\n#hash: MD5\n0, 10, $v", "duplicate #hash header")
+        err("#hash: SHA256\n#hash: SHA256\n0, 10, $v", "duplicate #hash header")
+        err(sample.replace("#stream#, size, hash", "#hash: SHA256\n#stream#, size, hash"), "duplicate #hash header")
+    }
+
+    @Test
     fun missingOrUnsupportedHashHeaderIsParseErr() {
         err("0, 10, $v", "unsupported or missing #hash header")
         err(sample.replace("#hash: SHA256", "#hash: MD5"), "unsupported or missing #hash header")

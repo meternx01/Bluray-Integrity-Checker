@@ -65,7 +65,13 @@ fun parseStreamHash(lines: Sequence<String>): ParseResult {
             if (m != null) {
                 header["${m.groupValues[1]}:${m.groupValues[2]}"] = m.groupValues[3]
             } else {
-                GLOBAL_HEADER.matchEntire(line)?.let { header[it.groupValues[1]] = it.groupValues[2] }
+                val g = GLOBAL_HEADER.matchEntire(line)
+                if (g != null) {
+                    val name = g.groupValues[1]
+                    // `#hash` gates digest validation; a second one must not override the first.
+                    if (name == "hash" && name in header) return ParseResult.Error("duplicate #hash header: $line")
+                    header[name] = g.groupValues[2]
+                }
             }
             continue
         }
