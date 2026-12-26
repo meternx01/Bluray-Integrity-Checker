@@ -3,6 +3,7 @@ package com.kd5kma.blurayintegritychecker.streamhash
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class StreamHashTest {
 
@@ -33,6 +34,14 @@ class StreamHashTest {
 
     private fun ok(text: String) = assertIs<ParseResult.Ok>(parseStreamHash(text)).output
 
+    /** Prefix the mandatory `#hash: SHA256` header so a test exercises its own check, not the header check. */
+    private fun sha(body: String) = "#hash: SHA256\n$body"
+
+    private fun err(text: String, reason: String) {
+        val e = assertIs<ParseResult.Error>(parseStreamHash(text))
+        assertTrue(e.reason.startsWith(reason), "expected '$reason…' but was '${e.reason}'")
+    }
+
     private fun fixture(name: String) =
         checkNotNull(javaClass.getResource("/streamhash/$name")) { "missing fixture $name" }.readText()
 
@@ -46,7 +55,7 @@ class StreamHashTest {
 
     @Test
     fun lowercasesHashes() {
-        assertEquals(StreamDigest(0, 10, v), ok("0, 10, ${v.uppercase()}").streams.single())
+        assertEquals(StreamDigest(0, 10, v), ok(sha("0, 10, ${v.uppercase()}")).streams.single())
     }
 
     @Test
@@ -75,7 +84,7 @@ class StreamHashTest {
 
     @Test
     fun ignoresBlankLinesAndWhitespace() {
-        val messy = "\n\n   0 ,   10 ,  $v   \r\n\t\n  #extradata   0 ,  31 , $x\n\n"
+        val messy = "\n  #hash:   SHA256  \n   0 ,   10 ,  $v   \r\n\t\n  #extradata   0 ,  31 , $x\n\n"
         assertEquals(mapOf("stream:0" to "10:$v", "extradata:0" to "31:$x"), ok(messy).digestKeys())
     }
 
@@ -171,50 +180,68 @@ class StreamHashTest {
     @Test
     fun headerOnlyIsParseErr() {
         val headerOnly = sample.lines().filter { it.startsWith("#") && !it.startsWith("#extradata") }.joinToString("\n")
-        assertIs<ParseResult.Error>(parseStreamHash(headerOnly))
+        err(headerOnly, "no stream digests")
+    }
+
+    @Test
+    fun extradataWithoutStreamDigestsIsParseErr() {
+        // Valid header + valid extradata, but zero stream lines: extradata alone must never verify a file.
+        err(sha("#extradata 0, 127, $x\n#stream#, size, hash"), "no stream digests")
+        val noStreams = sample.lines().filterNot { it.matches(Regex("""^\d+,.*""")) }.joinToString("\n")
+        err(noStreams, "no stream digests")
     }
 
     @Test
     fun malformedLinesAreParseErr() {
-        assertIs<ParseResult.Error>(parseStreamHash("$sample\ngarbage"))
-        assertIs<ParseResult.Error>(parseStreamHash("0, 10, not-hex"))
-        assertIs<ParseResult.Error>(parseStreamHash("0, $v")) // size column missing
-        assertIs<ParseResult.Error>(parseStreamHash("0,v,SHA256=$v")) // not the streamhash layout
-        assertIs<ParseResult.Error>(parseStreamHash("#extradata 0, abc, $x"))
+        err("$sample\ngarbage", "malformed digest line")
+        err(sha("0, 10, not-hex"), "malformed digest line")
+        err(sha("0, $v"), "malformed digest line") // size column missing
+        err(sha("0,v,SHA256=$v"), "malformed digest line") // not the streamhash layout
+        err(sha("#extradata 0, abc, $x"), "malformed extradata line")
     }
 
     @Test
     fun duplicateIndexesAreParseErr() {
-        assertIs<ParseResult.Error>(parseStreamHash("0, 10, $v\n0, 10, $a"))
-        assertIs<ParseResult.Error>(parseStreamHash("#extradata 0, 31, $x\n#extradata 0, 31, $v\n0, 10, $v"))
+        err(sha("0, 10, $v\n0, 10, $a"), "duplicate stream index")
+        err(sha("#extradata 0, 31, $x\n#extradata 0, 31, $v\n0, 10, $v"), "duplicate extradata index")
         // A lossy map would keep only the last line and Match the HDD side.
         assertIs<CompareResult.ParseErr>(
-            compare(parseStreamHash("0, 10, $a\n0, 10, $v"), parseStreamHash("0, 10, $v")),
+            compare(parseStreamHash(sha("0, 10, $a\n0, 10, $v")), parseStreamHash(sha("0, 10, $v"))),
         )
     }
 
     @Test
     fun invalidExtradataIsParseErr() {
-        assertIs<ParseResult.Error>(parseStreamHash("#extradata 0, -1, $x\n0, 10, $v"))
-        assertIs<ParseResult.Error>(parseStreamHash("#extradata 0, 31, not-a-hash\n0, 10, $v"))
-        assertIs<ParseResult.Error>(parseStreamHash("#extradata 0, 31,\n0, 10, $v"))
+        err(sha("#extradata 0, -1, $x\n0, 10, $v"), "malformed extradata line")
+        err(sha("#extradata 0, 31, not-a-hash\n0, 10, $v"), "malformed extradata line")
+        err(sha("#extradata 0, 31,\n0, 10, $v"), "malformed extradata line")
     }
 
     @Test
     fun invalidOrOverflowingIndexIsParseErr() {
-        assertIs<ParseResult.Error>(parseStreamHash("12345678901234567890, 10, $v"))
-        assertIs<ParseResult.Error>(parseStreamHash("-1, 10, $v"))
-        assertIs<ParseResult.Error>(parseStreamHash("#extradata 12345678901234567890, 31, $x"))
-        assertIs<ParseResult.Error>(parseStreamHash("0, 99999999999999999999, $v")) // size overflows Long
+        err(sha("12345678901234567890, 10, $v"), "malformed digest line")
+        err(sha("-1, 10, $v"), "malformed digest line")
+        err(sha("#extradata 12345678901234567890, 31, $x"), "malformed extradata line")
+        err(sha("0, 99999999999999999999, $v"), "malformed digest line") // size overflows Long
     }
 
     @Test
     fun sha256DigestsMustBe64HexChars() {
         val short = v.dropLast(1)
-        assertIs<ParseResult.Error>(parseStreamHash("#hash: SHA256\n0, 10, $short"))
-        assertIs<ParseResult.Error>(parseStreamHash("#hash: SHA256\n0, 10, ${v}0"))
-        assertIs<ParseResult.Error>(parseStreamHash("#hash: SHA256\n#extradata 0, 31, $short\n0, 10, $v"))
-        // Length is only enforced for SHA256; other algorithms keep their own digest length.
-        assertIs<ParseResult.Ok>(parseStreamHash("#hash: MD5\n0, 10, ${"e".repeat(32)}"))
+        err(sha("0, 10, $short"), "not a SHA-256 digest")
+        err(sha("0, 10, ${v}0"), "not a SHA-256 digest")
+        err(sha("#extradata 0, 31, $short\n0, 10, $v"), "not a SHA-256 digest")
+    }
+
+    @Test
+    fun missingOrUnsupportedHashHeaderIsParseErr() {
+        err("0, 10, $v", "unsupported or missing #hash header")
+        err(sample.replace("#hash: SHA256", "#hash: MD5"), "unsupported or missing #hash header")
+        err("#hash: MD5\n0, 10, ${"e".repeat(32)}", "unsupported or missing #hash header")
+        err(sample.lines().filterNot { it.startsWith("#hash") }.joinToString("\n"), "unsupported or missing #hash header")
+        // ...so two non-SHA256 outputs with identical digests can never Match.
+        val md5 = "#hash: MD5\n0, 10, ${"e".repeat(32)}"
+        assertIs<CompareResult.ParseErr>(compare(parseStreamHash(md5), parseStreamHash(md5)))
+        assertIs<ParseResult.Ok>(parseStreamHash(sample.replace("#hash: SHA256", "#hash: sha256")))
     }
 }

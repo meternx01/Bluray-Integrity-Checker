@@ -82,8 +82,9 @@ Reference capture (`ffmpeg` n9.1, `STAR TREK TNG S2 D1` `00000.m2ts`, abridged; 
   - a malformed `#extradata` line (negative size, non-hex hash);
   - an index outside `Int` range or a size outside `Long` range;
   - a duplicate stream or extradata index;
-  - when `#hash: SHA256`, any digest that is not 64 hex chars;
-  - `0` digest keys.
+  - a missing or non-`SHA256` `#hash` header (case-insensitive), so an unexpected algorithm can never skip validation or `MATCH`;
+  - any digest that is not 64 hex chars;
+  - `0` stream digest lines (`#extradata` alone never verifies a file).
 - **Comparison rule:** Build the union of all keys from both sides; any missing key or differing value is a `MISMATCH`.
 
 ## 6. Performance, Concurrency & Lifecycle Rules

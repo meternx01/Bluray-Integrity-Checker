@@ -80,10 +80,12 @@ fun parseStreamHash(lines: Sequence<String>): ParseResult {
     }
 
     if (streams.isEmpty()) return ParseResult.Error("no stream digests")
-    if (header["hash"].equals("SHA256", ignoreCase = true)) {
-        val bad = (extradata.map { it.hash } + streams.map { it.hash }).firstOrNull { it.length != SHA256_HEX_LENGTH }
-        if (bad != null) return ParseResult.Error("not a SHA-256 digest: $bad")
+    // The runner always passes `-hash sha256`; anything else means the digests can't be length-checked or compared.
+    if (!header["hash"].equals("SHA256", ignoreCase = true)) {
+        return ParseResult.Error("unsupported or missing #hash header: ${header["hash"]}")
     }
+    val bad = (extradata.map { it.hash } + streams.map { it.hash }).firstOrNull { it.length != SHA256_HEX_LENGTH }
+    if (bad != null) return ParseResult.Error("not a SHA-256 digest: $bad")
     return ParseResult.Ok(StreamHashOutput(header, extradata, streams))
 }
 
