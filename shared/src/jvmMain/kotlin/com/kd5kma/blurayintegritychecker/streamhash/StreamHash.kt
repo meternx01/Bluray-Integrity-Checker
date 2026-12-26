@@ -79,7 +79,7 @@ fun parseStreamHash(lines: Sequence<String>): ParseResult {
         streams += StreamDigest(index, size, m.groupValues[3].lowercase())
     }
 
-    if (extradata.isEmpty() && streams.isEmpty()) return ParseResult.Error("no digests")
+    if (streams.isEmpty()) return ParseResult.Error("no stream digests")
     if (header["hash"].equals("SHA256", ignoreCase = true)) {
         val bad = (extradata.map { it.hash } + streams.map { it.hash }).firstOrNull { it.length != SHA256_HEX_LENGTH }
         if (bad != null) return ParseResult.Error("not a SHA-256 digest: $bad")
