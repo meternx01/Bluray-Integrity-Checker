@@ -17,6 +17,9 @@ kotlin {
             implementation(libs.androidx.lifecycle.viewmodelCompose)
             implementation(libs.androidx.lifecycle.runtimeCompose)
         }
+        jvmMain.dependencies {
+            implementation(libs.kotlinx.coroutinesCore)
+        }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
         }
