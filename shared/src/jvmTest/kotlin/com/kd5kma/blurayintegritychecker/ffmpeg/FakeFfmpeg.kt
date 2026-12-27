@@ -45,6 +45,14 @@ object FakeFfmpeg {
                 System.err.println("boom")
                 exitProcess(1)
             }
+            "version" -> {
+                if (args.drop(1) != VERSION_ARGS) {
+                    System.err.println("unexpected argv: ${args.toList()}")
+                    exitProcess(99)
+                }
+                println("ffmpeg version 7.1-test Copyright (c) 2000-2024 the FFmpeg developers")
+                println("built with fake")
+            }
             "garbage" -> print("not streamhash")
             "hang" -> {
                 System.err.println("partial")

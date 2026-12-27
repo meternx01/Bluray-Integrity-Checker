@@ -134,6 +134,42 @@ class FfmpegRunnerTest {
         assertIs<StreamHashRun.IoError>(r)
     }
 
+    private fun preflight(vararg mode: String, timeout: Duration = 30.seconds) =
+        runBlocking { checkFfmpeg(FakeFfmpeg.command(*mode), timeout) }
+
+    @Test
+    fun preflightParsesVersion() {
+        val r = assertIs<FfmpegPreflight.Available>(preflight("version"))
+        assertEquals("7.1-test", r.version)
+        assertTrue(r.banner.startsWith("ffmpeg version 7.1-test"), r.banner)
+    }
+
+    @Test
+    fun preflightMissingBinary() {
+        assertIs<FfmpegPreflight.Missing>(runBlocking { checkFfmpeg(listOf("definitely-not-ffmpeg-xyz")) })
+    }
+
+    @Test
+    fun preflightNonZeroExit() {
+        val r = assertIs<FfmpegPreflight.Failed>(preflight("fail"))
+        assertEquals(1, r.exitCode)
+        assertTrue("boom" in r.stderr)
+    }
+
+    @Test
+    fun preflightTimeoutKillsProcess() {
+        val elapsed = measureTime { assertIs<FfmpegPreflight.Timeout>(preflight("hang", timeout = 2.seconds)) }
+        assertTrue(elapsed < 15.seconds, "took $elapsed")
+        assertNoLiveChildren()
+    }
+
+    @Test
+    fun preflightRejectsNonFfmpegOutput() {
+        val r = assertIs<FfmpegPreflight.Failed>(preflight("garbage"))
+        assertEquals(0, r.exitCode)
+        assertTrue("not streamhash" in r.stderr, r.stderr)
+    }
+
     /** destroyForcibly() is async; give the fake a moment to exit, then fail if one is still alive. */
     private fun assertNoLiveChildren() {
         // Only java children are fakes; Windows also parents a conhost.exe to the test worker.
