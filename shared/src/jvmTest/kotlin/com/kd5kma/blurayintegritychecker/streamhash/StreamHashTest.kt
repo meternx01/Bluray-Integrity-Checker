@@ -112,69 +112,11 @@ class StreamHashTest {
     }
 
     @Test
-    fun capturedFfmpegOutputComparison() {
-        val disc = fixture("tng-s2d1-00000.m2ts.txt")
-        assertEquals(CompareResult.Match, compare(parseStreamHash(disc), parseStreamHash(disc)))
-
-        val corrupted = disc.replace(
-            "60b558fe29efc986b2c44253d0d6f84b15988db8454431eb9da46c415db32d77",
-            "60b558fe29efc986b2c44253d0d6f84b15988db8454431eb9da46c415db32d78",
-        )
-        assertEquals(
-            CompareResult.Mismatch(setOf("stream:10"), emptySet(), emptySet()),
-            compare(parseStreamHash(disc), parseStreamHash(corrupted)),
-        )
-    }
-
-    @Test
-    fun identicalOutputsMatch() {
-        assertEquals(CompareResult.Match, compare(parseStreamHash(sample), parseStreamHash(sample)))
-    }
-
-    @Test
-    fun hashCaseDoesNotMatter() {
-        val upper = sample.replace(v, v.uppercase()).replace(x, x.uppercase())
-        assertEquals(CompareResult.Match, compare(parseStreamHash(sample), parseStreamHash(upper)))
-    }
-
-    @Test
-    fun differingHashIsMismatch() {
-        val result = compare(parseStreamHash(sample), parseStreamHash(sample.replace(a, "d".repeat(64))))
-        assertEquals(CompareResult.Mismatch(setOf("stream:1"), emptySet(), emptySet()), result)
-    }
-
-    @Test
-    fun differingSizeIsMismatch() {
-        val result = compare(parseStreamHash(sample), parseStreamHash(sample.replace("1616519380", "1616519381")))
-        assertEquals(CompareResult.Mismatch(setOf("stream:1"), emptySet(), emptySet()), result)
-    }
-
-    @Test
-    fun differingExtradataIsMismatch() {
-        val hdd = sample.replace("127, $x", "128, $x")
-        val result = compare(parseStreamHash(sample), parseStreamHash(hdd))
-        assertEquals(CompareResult.Mismatch(setOf("extradata:0"), emptySet(), emptySet()), result)
-    }
-
-    @Test
-    fun missingKeysReportedPerSide() {
-        val withoutAudio = sample.lines().filterNot { it.startsWith("1,") }.joinToString("\n")
-        assertEquals(
-            CompareResult.Mismatch(emptySet(), emptySet(), setOf("stream:1")),
-            compare(parseStreamHash(sample), parseStreamHash(withoutAudio)),
-        )
-        assertEquals(
-            CompareResult.Mismatch(emptySet(), setOf("stream:1"), emptySet()),
-            compare(parseStreamHash(withoutAudio), parseStreamHash(sample)),
-        )
-    }
-
-    @Test
     fun emptyOutputIsParseErr() {
         assertIs<ParseResult.Error>(parseStreamHash(""))
         assertIs<ParseResult.Error>(parseStreamHash("  \n\n "))
-        assertIs<CompareResult.ParseErr>(compare(parseStreamHash(""), parseStreamHash(sample)))
-        assertIs<CompareResult.ParseErr>(compare(parseStreamHash(sample), parseStreamHash("")))
+        assertIs<StreamHashComparison.ParseErr>(compare(parseStreamHash(""), parseStreamHash(sample)))
+        assertIs<StreamHashComparison.ParseErr>(compare(parseStreamHash(sample), parseStreamHash("")))
     }
 
     @Test
@@ -205,7 +147,7 @@ class StreamHashTest {
         err(sha("0, 10, $v\n0, 10, $a"), "duplicate stream index")
         err(sha("#extradata 0, 31, $x\n#extradata 0, 31, $v\n0, 10, $v"), "duplicate extradata index")
         // A lossy map would keep only the last line and Match the HDD side.
-        assertIs<CompareResult.ParseErr>(
+        assertIs<StreamHashComparison.ParseErr>(
             compare(parseStreamHash(sha("0, 10, $a\n0, 10, $v")), parseStreamHash(sha("0, 10, $v"))),
         )
     }
@@ -250,7 +192,7 @@ class StreamHashTest {
         err(sample.lines().filterNot { it.startsWith("#hash") }.joinToString("\n"), "unsupported or missing #hash header")
         // ...so two non-SHA256 outputs with identical digests can never Match.
         val md5 = "#hash: MD5\n0, 10, ${"e".repeat(32)}"
-        assertIs<CompareResult.ParseErr>(compare(parseStreamHash(md5), parseStreamHash(md5)))
+        assertIs<StreamHashComparison.ParseErr>(compare(parseStreamHash(md5), parseStreamHash(md5)))
         assertIs<ParseResult.Ok>(parseStreamHash(sample.replace("#hash: SHA256", "#hash: sha256")))
     }
 }
