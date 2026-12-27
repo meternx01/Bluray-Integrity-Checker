@@ -22,16 +22,6 @@ sealed interface ParseResult {
     data class Error(val reason: String) : ParseResult
 }
 
-sealed interface CompareResult {
-    data object Match : CompareResult
-    data class Mismatch(
-        val differing: Set<String>,
-        val missingOnDisc: Set<String>,
-        val missingOnHdd: Set<String>,
-    ) : CompareResult
-    data class ParseErr(val reason: String) : CompareResult
-}
-
 private val DIGEST = Regex("""^(\d+)\s*,\s*(\d+)\s*,\s*([0-9A-Fa-f]+)$""")
 private val EXTRADATA = Regex("""^#extradata\s+(\d+)\s*,\s*(\d+)\s*,\s*([0-9A-Fa-f]+)$""")
 private val STREAM_HEADER = Regex("""^#(\w+)\s+(\d+):\s*(.*)$""")
@@ -93,20 +83,4 @@ fun parseStreamHash(lines: Sequence<String>): ParseResult {
     val bad = (extradata.map { it.hash } + streams.map { it.hash }).firstOrNull { it.length != SHA256_HEX_LENGTH }
     if (bad != null) return ParseResult.Error("not a SHA-256 digest: $bad")
     return ParseResult.Ok(StreamHashOutput(header, extradata, streams))
-}
-
-fun compare(disc: ParseResult, hdd: ParseResult): CompareResult {
-    if (disc is ParseResult.Error) return CompareResult.ParseErr("disc: ${disc.reason}")
-    if (hdd is ParseResult.Error) return CompareResult.ParseErr("hdd: ${hdd.reason}")
-    val d = (disc as ParseResult.Ok).output.digestKeys()
-    val h = (hdd as ParseResult.Ok).output.digestKeys()
-
-    val missingOnDisc = h.keys - d.keys
-    val missingOnHdd = d.keys - h.keys
-    val differing = (d.keys intersect h.keys).filterTo(sortedSetOf()) { d[it] != h[it] }
-    return if (missingOnDisc.isEmpty() && missingOnHdd.isEmpty() && differing.isEmpty()) {
-        CompareResult.Match
-    } else {
-        CompareResult.Mismatch(differing, missingOnDisc, missingOnHdd)
-    }
 }
