@@ -4,19 +4,45 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.test.fail
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTime
 
 class FfmpegRunnerTest {
-    private fun run(mode: String, timeout: Duration = 30.seconds) =
-        runBlocking { runStreamHash(FakeFfmpeg.command(mode), FakeFfmpeg.INPUT, timeout) }
+    private fun run(vararg mode: String, timeout: Duration = 30.seconds) =
+        runBlocking { runStreamHash(FakeFfmpeg.command(*mode), FakeFfmpeg.INPUT, timeout) }
+
+    private fun withPidFile(block: (Path) -> Unit) {
+        val file = Files.createTempFile("fake-ffmpeg", ".pid")
+        try {
+            block(file)
+        } finally {
+            // Never leak a sleeping grandchild if an assertion failed first.
+            Files.readString(file).toLongOrNull()?.let { ProcessHandle.of(it).ifPresent(ProcessHandle::destroyForcibly) }
+            Files.deleteIfExists(file)
+        }
+    }
+
+    private suspend fun awaitPid(file: Path): Long {
+        repeat(150) {
+            Files.readString(file).trim().toLongOrNull()?.let { return it }
+            delay(100)
+        }
+        fail("grandchild never reported its pid")
+    }
+
+    private fun assertDead(pid: Long) {
+        ProcessHandle.of(pid).ifPresent { it.onExit().completeOnTimeout(null, 5, TimeUnit.SECONDS).join() }
+        assertTrue(ProcessHandle.of(pid).map { !it.isAlive }.orElse(true), "grandchild $pid still alive")
+    }
 
     @Test
     fun okPassesExpectedArgvAndParsesFixture() {
@@ -26,10 +52,18 @@ class FfmpegRunnerTest {
     }
 
     @Test
-    fun floodedStderrDoesNotDeadlock() {
+    fun floodedStderrDoesNotDeadlockAndKeepsOnlyTail() {
         val r = assertIs<StreamHashRun.Ok>(run("flood"))
         assertEquals(19, r.output.streams.size)
-        assertEquals(4 shl 20, r.stderr.length)
+        assertEquals(STDERR_TAIL, r.stderr.length)
+        assertTrue(r.stderr.endsWith(FakeFfmpeg.TAIL_MARKER))
+    }
+
+    @Test
+    fun oversizedStdoutIsIoError() {
+        val r = assertIs<StreamHashRun.IoError>(run("bloat"))
+        assertTrue("stdout exceeded" in r.message, r.message)
+        assertNoLiveChildren()
     }
 
     @Test
@@ -65,6 +99,33 @@ class FfmpegRunnerTest {
         }
         assertTrue(elapsed < 15.seconds, "took $elapsed")
         assertNoLiveChildren()
+    }
+
+    @Test
+    fun timeoutKillsGrandchildHoldingPipes() = withPidFile { pidFile ->
+        val elapsed = measureTime {
+            assertIs<StreamHashRun.Timeout>(run("tree", pidFile.toString(), timeout = 5.seconds))
+        }
+        assertTrue(elapsed < 15.seconds, "took $elapsed")
+        assertNoLiveChildren()
+        assertDead(runBlocking { awaitPid(pidFile) })
+    }
+
+    @Test
+    fun cancellationKillsGrandchildHoldingPipes() = withPidFile { pidFile ->
+        var pid = 0L
+        val elapsed = measureTime {
+            runBlocking {
+                val job = launch {
+                    runStreamHash(FakeFfmpeg.command("tree", pidFile.toString()), FakeFfmpeg.INPUT, 60.seconds)
+                }
+                pid = awaitPid(pidFile)
+                job.cancelAndJoin()
+            }
+        }
+        assertTrue(elapsed < 20.seconds, "took $elapsed")
+        assertNoLiveChildren()
+        assertDead(pid)
     }
 
     @Test

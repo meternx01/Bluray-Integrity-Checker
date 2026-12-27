@@ -1,5 +1,6 @@
 package com.kd5kma.blurayintegritychecker.ffmpeg
 
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.system.exitProcess
 
@@ -7,11 +8,13 @@ import kotlin.system.exitProcess
 object FakeFfmpeg {
     val INPUT: Path = Path.of("fake.m2ts")
 
-    fun command(mode: String): List<String> = listOf(
+    const val TAIL_MARKER = "TAIL-END"
+
+    fun command(vararg mode: String): List<String> = listOf(
         Path.of(System.getProperty("java.home"), "bin", "java").toString(),
         "-cp", System.getProperty("java.class.path"),
-        FakeFfmpeg::class.java.name, mode,
-    )
+        FakeFfmpeg::class.java.name,
+    ) + mode
 
     private fun fixture() = FakeFfmpeg::class.java.getResource("/streamhash/tng-s2d1-00000.m2ts.txt")!!.readText()
 
@@ -27,8 +30,16 @@ object FakeFfmpeg {
             }
             "flood" -> {
                 System.err.write(ByteArray(4 shl 20) { 'x'.code.toByte() })
+                System.err.print(TAIL_MARKER)
                 System.err.flush()
                 print(fixture())
+            }
+            "bloat" -> System.out.write(ByteArray(2 shl 20) { '0'.code.toByte() })
+            // Grandchild inherits our stdout/stderr, so killing only this process would leave the pipes open.
+            "tree" -> {
+                val grandchild = ProcessBuilder(command("hang")).inheritIO().start()
+                Files.writeString(Path.of(args[1]), grandchild.pid().toString())
+                Thread.sleep(Long.MAX_VALUE)
             }
             "fail" -> {
                 System.err.println("boom")
