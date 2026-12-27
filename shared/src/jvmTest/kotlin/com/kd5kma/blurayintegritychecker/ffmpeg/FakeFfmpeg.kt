@@ -1,0 +1,46 @@
+package com.kd5kma.blurayintegritychecker.ffmpeg
+
+import java.nio.file.Path
+import kotlin.system.exitProcess
+
+/** Stand-in for ffmpeg, launched as a child JVM. `args[0]` is the mode; the rest is the ffmpeg argv. */
+object FakeFfmpeg {
+    val INPUT: Path = Path.of("fake.m2ts")
+
+    fun command(mode: String): List<String> = listOf(
+        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+        "-cp", System.getProperty("java.class.path"),
+        FakeFfmpeg::class.java.name, mode,
+    )
+
+    private fun fixture() = FakeFfmpeg::class.java.getResource("/streamhash/tng-s2d1-00000.m2ts.txt")!!.readText()
+
+    @JvmStatic
+    fun main(args: Array<String>) {
+        when (args[0]) {
+            "ok" -> {
+                if (args.drop(1) != streamHashArgs(INPUT)) {
+                    System.err.println("unexpected argv: ${args.toList()}")
+                    exitProcess(99)
+                }
+                print(fixture())
+            }
+            "flood" -> {
+                System.err.write(ByteArray(4 shl 20) { 'x'.code.toByte() })
+                System.err.flush()
+                print(fixture())
+            }
+            "fail" -> {
+                System.err.println("boom")
+                exitProcess(1)
+            }
+            "garbage" -> print("not streamhash")
+            "hang" -> {
+                System.err.println("partial")
+                System.err.flush()
+                Thread.sleep(Long.MAX_VALUE)
+            }
+        }
+        System.out.flush()
+    }
+}
