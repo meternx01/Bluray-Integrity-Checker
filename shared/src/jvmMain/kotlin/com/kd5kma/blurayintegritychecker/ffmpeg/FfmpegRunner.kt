@@ -81,7 +81,7 @@ suspend fun checkFfmpeg(ffmpeg: List<String>, timeout: Duration = 5.seconds): Ff
     val deadline = TimeSource.Monotonic.markNow() + timeout
     val v = runBounded(ffmpeg + VERSION_ARGS, timeout, VERSION_STDOUT_CAP)
     if (v !is Bounded.Exited || v.code != 0) return v.toFailure(timeout)
-    val banner = v.stdout.lineSequence().first().trim()
+val banner = v.stdout.lineSequence().firstOrNull()?.trim() ?: ""
     val version = VERSION_LINE.find(banner)?.groupValues?.get(1)
         ?: return FfmpegPreflight.Failed(0, "unrecognized -version output: ${banner.take(200)}")
 
