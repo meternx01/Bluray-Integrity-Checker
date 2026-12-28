@@ -13,6 +13,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTime
 
@@ -34,7 +35,7 @@ class FfmpegRunnerTest {
     private suspend fun awaitPid(file: Path): Long {
         repeat(150) {
             Files.readString(file).trim().toLongOrNull()?.let { return it }
-            delay(100)
+            delay(100.milliseconds)
         }
         fail("grandchild never reported its pid")
     }
@@ -175,17 +176,5 @@ class FfmpegRunnerTest {
         val r = assertIs<FfmpegPreflight.Failed>(preflight("garbage"))
         assertEquals(0, r.exitCode)
         assertTrue("not streamhash" in r.stderr, r.stderr)
-    }
-
-    /** destroyForcibly() is async; give the fake a moment to exit, then fail if one is still alive. */
-    private fun assertNoLiveChildren() {
-        // Only java children are fakes; Windows also parents a conhost.exe to the test worker.
-        val fakes = { ProcessHandle.current().children().filter { p ->
-            val cmd = p.info().command().orElse(null) ?: return@filter false
-            Path.of(cmd).fileName.toString().startsWith("java")
-        } }
-        fakes().forEach { it.onExit().completeOnTimeout(null, 5, TimeUnit.SECONDS).join() }
-        val alive = fakes().filter { it.isAlive }.map { it.info().command().orElse("?") }.toList()
-        assertTrue(alive.isEmpty(), "still alive: $alive")
     }
 }
