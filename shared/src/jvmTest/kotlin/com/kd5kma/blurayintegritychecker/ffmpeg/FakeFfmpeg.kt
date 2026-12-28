@@ -45,6 +45,20 @@ object FakeFfmpeg {
                 System.err.println("boom")
                 exitProcess(1)
             }
+            // "version-nomux" mimics an old build: valid banner, but `-h muxer=streamhash` is unknown (still exit 0).
+            "version", "version-nomux" -> when (args.drop(1)) {
+                VERSION_ARGS -> {
+                    println("ffmpeg version 7.1-test Copyright (c) 2000-2024 the FFmpeg developers")
+                    println("built with fake")
+                }
+                MUXER_PROBE_ARGS ->
+                    if (args[0] == "version") println("Muxer streamhash [Per-stream hash testing]:")
+                    else System.err.println("Unknown format 'streamhash'.")
+                else -> {
+                    System.err.println("unexpected argv: ${args.toList()}")
+                    exitProcess(99)
+                }
+            }
             "garbage" -> print("not streamhash")
             "hang" -> {
                 System.err.println("partial")
