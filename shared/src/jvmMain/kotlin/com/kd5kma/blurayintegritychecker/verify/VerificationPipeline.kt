@@ -145,47 +145,7 @@ class VerificationPipeline(
 
     private class DiscItem(val disc: Int, val paired: Paired, val discSide: Side)
 
-    private sealed interface Side {
-        data class Sha(val sha: String) : Side
-        data class Hash(val output: StreamHashOutput) : Side
-        data class Failed(val status: FileStatus, val detail: String) : Side
-    }
-
-    private suspend fun hashSide(entry: InventoryEntry): Side =
-        if (entry.kind == FileKind.STREAM) {
-            retrying({ it is StreamHashRun.IoError || it is StreamHashRun.ExitError }) {
-                try {
-                    streamHash(entry.path)
-                } catch (e: IOException) {
-                    StreamHashRun.IoError(e.message ?: e.toString())
-                }
-            }.toSide()
-        } else {
-            retrying({ it is Side.Failed }) {
-                try {
-                    Side.Sha(withContext(Dispatchers.IO) { sha256(entry.path) })
-                } catch (e: IOException) {
-                    Side.Failed(FileStatus.IO_ERR, "read failed: ${e.message}")
-                }
-            }
-        }
-
-    private suspend fun <T> retrying(transient: (T) -> Boolean, attempt: suspend () -> T): T {
-        repeat(config.retries) {
-            val r = attempt()
-            if (!transient(r)) return r
-            delay(config.retryDelay)
-        }
-        return attempt()
-    }
-
-    private fun StreamHashRun.toSide(): Side = when (this) {
-        is StreamHashRun.Ok -> Side.Hash(output)
-        is StreamHashRun.ParseError -> Side.Failed(FileStatus.PARSE_ERR, reason)
-        is StreamHashRun.ExitError -> Side.Failed(FileStatus.IO_ERR, "ffmpeg exit $exitCode: ${stderr.trim().takeLast(500)}")
-        is StreamHashRun.Timeout -> Side.Failed(FileStatus.IO_ERR, "ffmpeg timed out after $timeout")
-        is StreamHashRun.IoError -> Side.Failed(FileStatus.IO_ERR, message)
-    }
+    private suspend fun hashSide(entry: InventoryEntry) = hashSide(entry, config, streamHash)
 
     /** Consumer side: reads the HDD copy (only when the disc side succeeded) and compares. */
     private suspend fun judge(item: DiscItem): FileResult {
@@ -246,8 +206,50 @@ class VerificationPipeline(
 
     private fun ScanState.withDisc(index: Int, change: (DiscProgress) -> DiscProgress) =
         copy(discs = discs.toMutableList().also { it[index] = change(it[index]) })
+}
 
-    private companion object {
-        val FAILING = setOf(FileStatus.MISMATCH, FileStatus.PARSE_ERR, FileStatus.IO_ERR)
+internal val FAILING = setOf(FileStatus.MISMATCH, FileStatus.PARSE_ERR, FileStatus.IO_ERR)
+
+/** One side's read of a file: whole-file SHA-256 (metadata), streamhash (streams), or a per-file failure. */
+internal sealed interface Side {
+    data class Sha(val sha: String) : Side
+    data class Hash(val output: StreamHashOutput) : Side
+    data class Failed(val status: FileStatus, val detail: String) : Side
+}
+
+/** Reads [entry] with [ScanConfig.retries] fixed-delay retries on transient I/O / ffmpeg exit failures. */
+internal suspend fun hashSide(entry: InventoryEntry, config: ScanConfig, streamHash: suspend (Path) -> StreamHashRun): Side =
+    if (entry.kind == FileKind.STREAM) {
+        retrying(config, { it is StreamHashRun.IoError || it is StreamHashRun.ExitError }) {
+            try {
+                streamHash(entry.path)
+            } catch (e: IOException) {
+                StreamHashRun.IoError(e.message ?: e.toString())
+            }
+        }.toSide()
+    } else {
+        retrying(config, { it is Side.Failed }) {
+            try {
+                Side.Sha(withContext(Dispatchers.IO) { sha256(entry.path) })
+            } catch (e: IOException) {
+                Side.Failed(FileStatus.IO_ERR, "read failed: ${e.message}")
+            }
+        }
     }
+
+private suspend fun <T> retrying(config: ScanConfig, transient: (T) -> Boolean, attempt: suspend () -> T): T {
+    repeat(config.retries) {
+        val r = attempt()
+        if (!transient(r)) return r
+        delay(config.retryDelay)
+    }
+    return attempt()
+}
+
+private fun StreamHashRun.toSide(): Side = when (this) {
+    is StreamHashRun.Ok -> Side.Hash(output)
+    is StreamHashRun.ParseError -> Side.Failed(FileStatus.PARSE_ERR, reason)
+    is StreamHashRun.ExitError -> Side.Failed(FileStatus.IO_ERR, "ffmpeg exit $exitCode: ${stderr.trim().takeLast(500)}")
+    is StreamHashRun.Timeout -> Side.Failed(FileStatus.IO_ERR, "ffmpeg timed out after $timeout")
+    is StreamHashRun.IoError -> Side.Failed(FileStatus.IO_ERR, message)
 }
