@@ -14,6 +14,7 @@ import java.io.InputStream
 import java.nio.file.Path
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 sealed interface StreamHashRun {
     data class Ok(val output: StreamHashOutput, val stderr: String) : StreamHashRun
@@ -58,32 +59,47 @@ sealed interface FfmpegPreflight {
     data class Available(val version: String, val banner: String) : FfmpegPreflight
     data class Missing(val message: String) : FfmpegPreflight
     data class Timeout(val timeout: Duration) : FfmpegPreflight
-    /** [exitCode] null = pipe failure. Exit 0 with a non-ffmpeg banner also lands here. */
+    /**
+     * [exitCode] null = pipe failure. Exit 0 lands here when the banner isn't ffmpeg's or the
+     * streamhash muxer is missing; [stderr] then holds that reason instead of raw stderr.
+     */
     data class Failed(val exitCode: Int?, val stderr: String) : FfmpegPreflight
 }
 
 val VERSION_ARGS = listOf("-nostdin", "-version")
+val MUXER_PROBE_ARGS = listOf("-hide_banner", "-nostdin", "-h", "muxer=streamhash")
 
 /** Real `-version` output is ~2 KB. */
 private const val VERSION_STDOUT_CAP = 64 shl 10
 private val VERSION_LINE = Regex("""^ffmpeg version (\S+)""")
 
-/** Runs `<ffmpeg> -nostdin -version` and checks the banner. Same process-tree cleanup as [runStreamHash]. */
-suspend fun checkFfmpeg(ffmpeg: List<String>, timeout: Duration = 5.seconds): FfmpegPreflight =
-    when (val r = runBounded(ffmpeg + VERSION_ARGS, timeout, VERSION_STDOUT_CAP)) {
-        is Bounded.StartFailed -> FfmpegPreflight.Missing(r.message)
-        is Bounded.PipeFailed -> FfmpegPreflight.Failed(null, r.message)
-        is Bounded.TimedOut -> FfmpegPreflight.Timeout(timeout)
-        is Bounded.Exited -> {
-            val banner = r.stdout.lineSequence().firstOrNull().orEmpty().trim()
-            val version = VERSION_LINE.find(banner)?.groupValues?.get(1)
-            when {
-                r.code != 0 -> FfmpegPreflight.Failed(r.code, r.stderr)
-                version == null -> FfmpegPreflight.Failed(0, "unrecognized -version output: ${banner.take(200)}")
-                else -> FfmpegPreflight.Available(version, banner)
-            }
-        }
+/**
+ * Runs `<ffmpeg> -nostdin -version`, then `-h muxer=streamhash`, both within one overall [timeout].
+ * Same process-tree cleanup as [runStreamHash].
+ */
+suspend fun checkFfmpeg(ffmpeg: List<String>, timeout: Duration = 5.seconds): FfmpegPreflight {
+    val deadline = TimeSource.Monotonic.markNow() + timeout
+    val v = runBounded(ffmpeg + VERSION_ARGS, timeout, VERSION_STDOUT_CAP)
+    if (v !is Bounded.Exited || v.code != 0) return v.toFailure(timeout)
+    val banner = v.stdout.lineSequence().first().trim()
+    val version = VERSION_LINE.find(banner)?.groupValues?.get(1)
+        ?: return FfmpegPreflight.Failed(0, "unrecognized -version output: ${banner.take(200)}")
+
+    val m = runBounded(ffmpeg + MUXER_PROBE_ARGS, -deadline.elapsedNow(), VERSION_STDOUT_CAP)
+    if (m !is Bounded.Exited || m.code != 0) return m.toFailure(timeout)
+    // ffmpeg exits 0 for an unknown muxer too (error goes to stderr); only this stdout line proves support.
+    if (m.stdout.lineSequence().none { it.startsWith("Muxer streamhash") }) {
+        return FfmpegPreflight.Failed(0, "ffmpeg $version lacks the streamhash muxer: ${m.stderr.trim().take(200)}")
     }
+    return FfmpegPreflight.Available(version, banner)
+}
+
+private fun Bounded.toFailure(timeout: Duration): FfmpegPreflight = when (this) {
+    is Bounded.StartFailed -> FfmpegPreflight.Missing(message)
+    is Bounded.PipeFailed -> FfmpegPreflight.Failed(null, message)
+    is Bounded.TimedOut -> FfmpegPreflight.Timeout(timeout)
+    is Bounded.Exited -> FfmpegPreflight.Failed(code, stderr)
+}
 
 private sealed interface Bounded {
     data class Exited(val code: Int, val stdout: String, val stderr: String) : Bounded

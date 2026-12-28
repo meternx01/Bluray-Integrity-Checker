@@ -145,6 +145,13 @@ class FfmpegRunnerTest {
     }
 
     @Test
+    fun preflightRejectsBuildWithoutStreamhashMuxer() {
+        val r = assertIs<FfmpegPreflight.Failed>(preflight("version-nomux"))
+        assertEquals(0, r.exitCode)
+        assertTrue("lacks the streamhash muxer" in r.stderr && "Unknown format" in r.stderr, r.stderr)
+    }
+
+    @Test
     fun preflightMissingBinary() {
         assertIs<FfmpegPreflight.Missing>(runBlocking { checkFfmpeg(listOf("definitely-not-ffmpeg-xyz")) })
     }
