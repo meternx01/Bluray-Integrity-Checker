@@ -159,7 +159,11 @@ private fun describe(status: FfmpegPreflight): String = when (status) {
 
 private fun browseForFile(): String? {
     val dialog = FileDialog(null as Frame?, "Select ffmpeg executable", FileDialog.LOAD)
-    dialog.isVisible = true
-    val file = dialog.file ?: return null
-    return File(dialog.directory, file).absolutePath
+    try {
+        dialog.isVisible = true
+        val file = dialog.file ?: return null
+        return File(dialog.directory, file).absolutePath
+    } finally {
+        dialog.dispose()
+    }
 }

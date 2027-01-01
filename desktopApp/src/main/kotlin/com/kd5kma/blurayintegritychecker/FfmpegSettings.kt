@@ -39,10 +39,17 @@ class FfmpegSettings(
         detect()
     }
 
-    fun detect() {
+    fun detect() = synchronized(this) {
         job?.cancel()
         _status.value = null
         val p = _path.value
-        job = scope.launch { _status.value = checkFfmpeg(listOf(p)) }
+        job = scope.launch {
+            val result = checkFfmpeg(listOf(p))
+            synchronized(this@FfmpegSettings) {
+                if (coroutineContext[Job]?.isActive == true) {
+                    _status.value = result
+                }
+            }
+        }
     }
 }
