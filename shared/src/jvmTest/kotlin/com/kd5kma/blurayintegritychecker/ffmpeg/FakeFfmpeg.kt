@@ -1,10 +1,13 @@
 package com.kd5kma.blurayintegritychecker.ffmpeg
 
+import kotlinx.coroutines.delay
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 import kotlin.test.assertTrue
+import kotlin.test.fail
+import kotlin.time.Duration.Companion.milliseconds
 
 /** destroyForcibly() is async; give the fake a moment to exit, then fail if one is still alive. */
 internal fun assertNoLiveChildren() {
@@ -16,6 +19,18 @@ internal fun assertNoLiveChildren() {
     fakes().forEach { it.onExit().completeOnTimeout(null, 5, TimeUnit.SECONDS).join() }
     val alive = fakes().filter { it.isAlive }.map { it.info().command().orElse("?") }.toList()
     assertTrue(alive.isEmpty(), "still alive: $alive")
+}
+
+/** Suspends until a fake (java) child process is running, so a test can cancel mid-hash. */
+internal suspend fun awaitJavaChild() {
+    repeat(150) {
+        val spawned = ProcessHandle.current().children().anyMatch { c ->
+            c.isAlive && c.info().command().map { Path.of(it).fileName.toString().startsWith("java") }.orElse(false)
+        }
+        if (spawned) return
+        delay(100.milliseconds)
+    }
+    fail("fake ffmpeg never started")
 }
 
 /** Stand-in for ffmpeg, launched as a child JVM. `args[0]` is the mode; the rest is the ffmpeg argv. */

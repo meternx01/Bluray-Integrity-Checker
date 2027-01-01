@@ -2,6 +2,11 @@ package com.kd5kma.blurayintegritychecker.verify
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -103,6 +108,55 @@ fun buildManifest(report: DiscReport, ffmpegVersion: String, config: ScanConfig,
             )
         },
     )
+}
+
+sealed interface ManifestLoad {
+    /** [warnings] are non-fatal, e.g. the manifest was written by a different ffmpeg build. */
+    data class Ok(val manifest: VerifyManifest, val warnings: List<String>) : ManifestLoad
+    data class Missing(val path: Path) : ManifestLoad
+    data class Unreadable(val reason: String) : ManifestLoad
+    data class Corrupt(val reason: String) : ManifestLoad
+    data class UnsupportedSchema(val version: Int?) : ManifestLoad
+    /** Digests were produced with a hash algorithm or streamhash format this build cannot compare against. */
+    data class Incompatible(val reason: String) : ManifestLoad
+}
+
+/** Read-only load of `<ripRoot>/verify_manifest.json`; [ffmpegVersion] is the build that will re-hash the rip. */
+fun loadManifest(ripRoot: Path, ffmpegVersion: String): ManifestLoad {
+    val path = ripRoot.resolve(MANIFEST_FILE_NAME)
+    if (!Files.exists(path)) return ManifestLoad.Missing(path)
+    val text = try {
+        Files.readString(path)
+    } catch (e: IOException) {
+        return ManifestLoad.Unreadable("cannot read $path: ${e.message}")
+    }
+    val manifest = try {
+        // Version first, so a future schema's different shape is not misreported as corruption.
+        val json = ManifestJson.parseToJsonElement(text)
+        val version = (json as? JsonObject)?.get("schemaVersion")?.jsonPrimitive?.intOrNull
+        if (version != MANIFEST_SCHEMA_VERSION) return ManifestLoad.UnsupportedSchema(version)
+        ManifestJson.decodeFromJsonElement<VerifyManifest>(json)
+    } catch (e: IllegalArgumentException) { // includes SerializationException
+        return ManifestLoad.Corrupt(e.message ?: e.toString())
+    }
+    val tool = manifest.tool
+    if (!tool.hashAlgorithm.equals("SHA256", ignoreCase = true)) {
+        return ManifestLoad.Incompatible("hash algorithm ${tool.hashAlgorithm}, expected SHA256")
+    }
+    if (tool.streamhashVersion != 2) return ManifestLoad.Incompatible("streamhash v${tool.streamhashVersion}, expected v2")
+    val paths = (manifest.metadataFiles.map { it.relativePath } + manifest.streams.map { it.relativePath }).map { it.lowercase() }
+    paths.groupBy { it }.entries.firstOrNull { it.value.size > 1 }?.let { return ManifestLoad.Corrupt("duplicate entry ${it.key}") }
+    for (stream in manifest.streams) {
+        if (stream.digests.map { it.streamIndex }.toSet().size != stream.digests.size) {
+            return ManifestLoad.Corrupt("duplicate stream digest index in ${stream.relativePath}")
+        }
+        if (stream.extradata.map { it.streamIndex }.toSet().size != stream.extradata.size) {
+            return ManifestLoad.Corrupt("duplicate extradata index in ${stream.relativePath}")
+        }
+    }
+    val warnings = if (tool.ffmpegVersion == ffmpegVersion) emptyList()
+    else listOf("manifest written by ffmpeg ${tool.ffmpegVersion}, auditing with $ffmpegVersion")
+    return ManifestLoad.Ok(manifest, warnings)
 }
 
 /** Persists a manifest for a passing disc; implementations throw [java.io.IOException] on failure. */
