@@ -80,7 +80,18 @@ class VerificationPipeline(
     private val _state = MutableStateFlow(ScanState())
     val state: StateFlow<ScanState> = _state.asStateFlow()
 
-    suspend fun run(pairs: List<DiscPair>): List<DiscReport> = coroutineScope {
+    private val scanMutex = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun run(pairs: List<DiscPair>): List<DiscReport> {
+        check(scanMutex.tryLock()) { "A verification scan is already running" }
+        try {
+            return runExclusive(pairs)
+        } finally {
+            scanMutex.unlock()
+        }
+    }
+
+    private suspend fun runExclusive(pairs: List<DiscPair>): List<DiscReport> = coroutineScope {
         try {
             val work = withContext(Dispatchers.IO) { pairs.map(::prepare) }
             _state.value = ScanState(work.map { it.progress }, running = true)
