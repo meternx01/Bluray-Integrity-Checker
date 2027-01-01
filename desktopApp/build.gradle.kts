@@ -10,9 +10,12 @@ dependencies {
     implementation(project(":shared"))
 
     implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
     implementation(libs.kotlinx.coroutinesSwing)
 
     implementation(libs.compose.uiToolingPreview)
+
+    testImplementation(libs.kotlin.test)
 }
 
 compose.desktop {
