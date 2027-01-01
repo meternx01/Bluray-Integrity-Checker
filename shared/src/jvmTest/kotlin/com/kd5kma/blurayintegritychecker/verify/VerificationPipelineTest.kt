@@ -17,6 +17,7 @@ import java.time.ZoneOffset
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
@@ -217,5 +218,30 @@ class VerificationPipelineTest {
         assertNull(p.state.value.discs.single().status)
         assertEquals(false, p.state.value.running)
         assertTrue(writer.written.isEmpty())
+    }
+
+    @Test
+    fun overlappingRunIsRejectedAndLockReleasedAfterCancel() {
+        val pair = DiscPair(rip("BDMV/STREAM/00000.m2ts" to main), rip("BDMV/STREAM/00000.m2ts" to main), "D")
+        var hang = true
+        val p = VerificationPipeline("7.1-test", config, writer, clock) {
+            if (hang) runStreamHash(FakeFfmpeg.command("hang"), it, 60.seconds) else ok
+        }
+        runBlocking {
+            val first = launch { p.run(listOf(pair)) }
+            awaitJavaChild()
+            val e = assertFailsWith<IllegalStateException> { p.run(listOf(pair)) }
+            assertTrue("A verification scan is already running" in e.message.orEmpty(), e.message)
+            assertTrue(p.state.value.running, "rejected run must not disturb the active scan")
+            first.cancelAndJoin()
+        }
+        assertNoLiveChildren()
+        assertEquals(false, p.state.value.running)
+        assertTrue(writer.written.isEmpty())
+
+        hang = false
+        val report = runBlocking { p.run(listOf(pair)) }.single()
+        assertEquals(DiscStatus.PASSED, report.status, report.results.toString())
+        assertEquals(pair.hddRoot, writer.written.single().first)
     }
 }
