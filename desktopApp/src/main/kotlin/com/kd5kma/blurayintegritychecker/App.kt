@@ -118,6 +118,7 @@ private fun FfmpegGuard(status: FfmpegPreflight?, onOpenSettings: () -> Unit) {
 @Composable
 private fun SettingsScreen(ffmpeg: FfmpegSettings, status: FfmpegPreflight?) {
     val saved by ffmpeg.path.collectAsState()
+    val saveError by ffmpeg.saveError.collectAsState()
     var draft by remember(saved) { mutableStateOf(saved) }
 
     Text("Settings", style = MaterialTheme.typography.headlineSmall)
@@ -131,8 +132,11 @@ private fun SettingsScreen(ffmpeg: FfmpegSettings, status: FfmpegPreflight?) {
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { browseForFile()?.let { draft = it } }) { Text("Browse…") }
-        Button(onClick = { ffmpeg.setPath(draft) }, enabled = draft.trim() != saved) { Text("Save & detect") }
+        Button(onClick = { ffmpeg.setPath(draft) }, enabled = draft.trim() != saved || saveError != null) { Text("Save & detect") }
         OutlinedButton(onClick = ffmpeg::detect, enabled = status != null) { Text("Re-run detection") }
+    }
+    saveError?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
     when (status) {
         null -> LinearProgressIndicator(Modifier.fillMaxWidth())

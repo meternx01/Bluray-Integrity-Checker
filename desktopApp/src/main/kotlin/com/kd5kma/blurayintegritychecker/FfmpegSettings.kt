@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.prefs.BackingStoreException
 import java.util.prefs.Preferences
 
 private const val PATH_KEY = "ffmpegPath"
@@ -31,10 +32,19 @@ class FfmpegSettings(
         detect()
     }
 
+    private val _saveError = MutableStateFlow<String?>(null)
+    /** Set when the last [setPath] couldn't persist; the path still applies for this session. */
+    val saveError: StateFlow<String?> = _saveError.asStateFlow()
+
     fun setPath(value: String) {
         val p = value.trim().ifEmpty { DEFAULT_PATH }
-        prefs.put(PATH_KEY, p)
-        prefs.flush()
+        _saveError.value = try {
+            prefs.put(PATH_KEY, p)
+            prefs.flush()
+            null
+        } catch (e: BackingStoreException) {
+            "Couldn't save ffmpeg path; it will reset on restart. (${e.message})"
+        }
         _path.value = p
         detect()
     }
