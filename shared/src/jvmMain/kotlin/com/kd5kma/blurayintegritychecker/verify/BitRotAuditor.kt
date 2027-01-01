@@ -40,13 +40,17 @@ class BitRotAuditor(
     private val _state = MutableStateFlow(AuditState())
     val state: StateFlow<AuditState> = _state.asStateFlow()
 
+    private val scanMutex = kotlinx.coroutines.sync.Mutex()
+
     suspend fun run(ripRoots: List<Path>): List<AuditProgress> {
-        _state.value = AuditState(ripRoots.map { AuditProgress(it) }, running = true)
+        check(scanMutex.tryLock()) { "An HDD audit is already running" }
         try {
+            _state.value = AuditState(ripRoots.map { AuditProgress(it) }, running = true)
             ripRoots.indices.forEach { audit(it) }
             return _state.value.rips
         } finally {
             _state.update { it.copy(running = false) }
+            scanMutex.unlock()
         }
     }
 
@@ -97,7 +101,12 @@ class BitRotAuditor(
         if (expectedSize == null) return base.copy(status = FileStatus.MISMATCH, detail = "extra on HDD (not in manifest)")
         if (h.size != expectedSize) return base.copy(status = FileStatus.MISMATCH, detail = "size manifest=$expectedSize hdd=${h.size}")
         // No reference digests were ever taken for skipped files; size is all there is to check.
-        if (stream?.status == FileStatus.SKIP_SMALL) return base.copy(status = FileStatus.SKIP_SMALL)
+        if (stream?.status == FileStatus.SKIP_SMALL) {
+            if (stream.bucket != Bucket.SMALL || stream.digests.isNotEmpty() || stream.extradata.isNotEmpty()) {
+                return base.copy(status = FileStatus.PARSE_ERR, detail = "inconsistent SKIP_SMALL manifest entry")
+            }
+            return base.copy(status = FileStatus.SKIP_SMALL)
+        }
 
         val hashed = base.copy(tier = if (isStream) 3 else 1)
         return when (val side = hashSide(h, config, streamHash)) {

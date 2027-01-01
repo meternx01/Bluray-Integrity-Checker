@@ -146,6 +146,14 @@ fun loadManifest(ripRoot: Path, ffmpegVersion: String): ManifestLoad {
     if (tool.streamhashVersion != 2) return ManifestLoad.Incompatible("streamhash v${tool.streamhashVersion}, expected v2")
     val paths = (manifest.metadataFiles.map { it.relativePath } + manifest.streams.map { it.relativePath }).map { it.lowercase() }
     paths.groupBy { it }.entries.firstOrNull { it.value.size > 1 }?.let { return ManifestLoad.Corrupt("duplicate entry ${it.key}") }
+    for (stream in manifest.streams) {
+        if (stream.digests.map { it.streamIndex }.toSet().size != stream.digests.size) {
+            return ManifestLoad.Corrupt("duplicate stream digest index in ${stream.relativePath}")
+        }
+        if (stream.extradata.map { it.streamIndex }.toSet().size != stream.extradata.size) {
+            return ManifestLoad.Corrupt("duplicate extradata index in ${stream.relativePath}")
+        }
+    }
     val warnings = if (tool.ffmpegVersion == ffmpegVersion) emptyList()
     else listOf("manifest written by ffmpeg ${tool.ffmpegVersion}, auditing with $ffmpegVersion")
     return ManifestLoad.Ok(manifest, warnings)
