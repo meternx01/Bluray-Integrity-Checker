@@ -12,6 +12,7 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
     implementation(libs.kotlinx.coroutinesSwing)
+    implementation(libs.filekit.dialogs)
 
     implementation(libs.compose.uiToolingPreview)
 
