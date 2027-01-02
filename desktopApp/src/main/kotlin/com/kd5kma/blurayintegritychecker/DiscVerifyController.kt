@@ -112,7 +112,7 @@ class DiscVerifyController(
         val j = job ?: return@withContext
         j.cancelAndJoin()
         // A job cancelled while still queued never enters verify(), so its finally never ran.
-        _state.update { if (it.running && job === j) it.copy(running = false, error = it.error ?: "Cancelled") else it }
+        _state.update { if (job === j && j.isCancelled) it.copy(running = false, error = "Cancelled", labelWarning = null, result = null) else it }
     }
 }
 
