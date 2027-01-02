@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -81,8 +82,20 @@ fun DiscVerifyScreen(
         OutlinedButton(onClick = { uiScope.launch { controller.cancel() } }, enabled = s.running) { Text("Cancel") }
     }
 
-    (pickError ?: s.error)?.let {
+    // Shown independently so a stale picker failure never hides validation, scan or cancel errors.
+    listOfNotNull(pickError, s.error).forEach {
         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+    }
+    s.labelWarning?.let { warning ->
+        Card(Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("$warning Is this the right disc?", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                TextButton(
+                    onClick = { (status as? FfmpegPreflight.Available)?.let { controller.start(it, ffmpeg.path.value, ignoreLabel = true) } },
+                    enabled = status is FfmpegPreflight.Available,
+                ) { Text("Verify anyway") }
+            }
+        }
     }
     if (s.running) Progress(s.progress)
     s.result?.let { Summary(it) }

@@ -55,11 +55,50 @@ class DiscVerifyControllerTest {
     fun tearDown() = scope.cancel()
 
     /** Every stream is SKIP_SMALL unless [threshold] is 0, so no streamhash fixture is needed. */
-    private fun controller(threshold: Long = Long.MAX_VALUE, streamHash: suspend () -> Nothing = { error("unexpected streamhash") }) =
-        DiscVerifyController(scope) { version, _ ->
+    private fun controller(
+        threshold: Long = Long.MAX_VALUE,
+        label: String? = null,
+        streamHash: suspend () -> Nothing = { error("unexpected streamhash") },
+    ) = DiscVerifyController(
+        scope,
+        newPipeline = { version, _ ->
             pipelinesBuilt++
             VerificationPipeline(version, ScanConfig(smallFileThreshold = threshold, retryDelay = Duration.ZERO)) { streamHash() }
-        }
+        },
+        labelOf = { label },
+    )
+
+    @Test
+    fun pathChangeClearsPreviousResult() {
+        val c = controller()
+        val disc = rip(stream to "main")
+        assertEquals(DiscStatus.PASSED, c.runTo(disc, rip(stream to "main")).result?.status)
+        c.setHddPath(rip(stream to "main").toString())
+        assertNull(c.state.value.result)
+        assertNull(c.state.value.progress)
+        assertNull(c.state.value.error)
+    }
+
+    @Test
+    fun labelMismatchWarnsBeforeScanningAndVerifyAnywayProceeds() {
+        val c = controller(label = "STAR_TREK_TNG_S2D1")
+        val s = c.runTo(rip(stream to "main"), rip(stream to "main"))
+        assertNotNull(s.labelWarning)
+        assertNull(s.result)
+        assertEquals(0, pipelinesBuilt)
+
+        c.start(ffmpeg, "ffmpeg", ignoreLabel = true)
+        val done = runBlocking { withTimeout(10_000) { c.state.first { !it.running } } }
+        assertNull(done.labelWarning)
+        assertEquals(DiscStatus.PASSED, done.result?.status)
+        assertEquals("STAR_TREK_TNG_S2D1", done.result?.pair?.volumeLabel)
+    }
+
+    @Test
+    fun labelMatchesIgnoresCaseAndPunctuation() {
+        assertTrue(labelMatches("STAR_TREK_TNG_S2D1", "Star Trek TNG S2D1"))
+        assertFalse(labelMatches("STAR_TREK_TNG_S2D1", "Star Trek TNG S2D2"))
+    }
 
     private fun DiscVerifyController.runTo(disc: Path, hdd: Path) = runTo(disc.toString(), hdd.toString())
 
@@ -122,7 +161,7 @@ class DiscVerifyControllerTest {
         exec.execute { gate.await() } // occupy the only thread so the verify job stays queued
         val queued = CoroutineScope(SupervisorJob() + exec.asCoroutineDispatcher())
         try {
-            val c = DiscVerifyController(queued) { _, _ -> error("job body must not run") }
+            val c = DiscVerifyController(queued, newPipeline = { _, _ -> error("job body must not run") }, labelOf = { null })
             c.setDiscPath(rip(stream to "main").toString())
             c.setHddPath(rip(stream to "main").toString())
             c.start(ffmpeg, "ffmpeg")
@@ -134,6 +173,31 @@ class DiscVerifyControllerTest {
 
             assertFalse(c.state.value.running)
             assertEquals("Cancelled", c.state.value.error)
+        } finally {
+            queued.cancel()
+            exec.shutdownNow()
+        }
+    }
+
+    @Test
+    fun cancelResetSurvivesCallerScopeCancellation(): Unit = runBlocking {
+        val exec = Executors.newSingleThreadExecutor()
+        val gate = CountDownLatch(1)
+        exec.execute { gate.await() }
+        val queued = CoroutineScope(SupervisorJob() + exec.asCoroutineDispatcher())
+        try {
+            val c = DiscVerifyController(queued, newPipeline = { _, _ -> error("job body must not run") }, labelOf = { null })
+            c.setDiscPath(rip(stream to "main").toString())
+            c.setHddPath(rip(stream to "main").toString())
+            c.start(ffmpeg, "ffmpeg")
+
+            // Like the screen's scope being torn down on a tab switch while cancel() waits in join.
+            val uiCall = launch(start = CoroutineStart.UNDISPATCHED) { c.cancel() }
+            uiCall.cancel()
+            gate.countDown()
+
+            val s = withTimeout(10_000) { c.state.first { !it.running } }
+            assertEquals("Cancelled", s.error)
         } finally {
             queued.cancel()
             exec.shutdownNow()
