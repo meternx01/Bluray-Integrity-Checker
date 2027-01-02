@@ -38,7 +38,7 @@ private val TABS = listOf("Disc Verify", "Bit-Rot Audit", "Settings")
 private const val SETTINGS_TAB = 2
 
 @Composable
-fun App(ffmpeg: FfmpegSettings) {
+fun App(ffmpeg: FfmpegSettings, discVerify: DiscVerifyController) {
     MaterialTheme {
         var tab by rememberSaveable { mutableIntStateOf(0) }
         val status by ffmpeg.status.collectAsState()
@@ -57,11 +57,7 @@ fun App(ffmpeg: FfmpegSettings) {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 when (tab) {
-                    0 -> WorkScreen(
-                        "Disc Verify",
-                        "Compare an HDD rip against its retail disc, stream by stream.",
-                        "Start verify", status, openSettings,
-                    )
+                    0 -> DiscVerifyScreen(discVerify, ffmpeg, status, openSettings)
                     1 -> WorkScreen(
                         "Bit-Rot Audit",
                         "Re-hash HDD rips and compare against their verify_manifest.json.",
@@ -74,7 +70,7 @@ fun App(ffmpeg: FfmpegSettings) {
     }
 }
 
-/** Placeholder for Verify/Audit: ffmpeg guard plus a start button that's gated on readiness. */
+/** Placeholder for Bit-Rot Audit: ffmpeg guard plus a start button that's gated on readiness. */
 @Composable
 private fun WorkScreen(
     title: String,
@@ -90,7 +86,7 @@ private fun WorkScreen(
 }
 
 @Composable
-private fun FfmpegGuard(status: FfmpegPreflight?, onOpenSettings: () -> Unit) {
+internal fun FfmpegGuard(status: FfmpegPreflight?, onOpenSettings: () -> Unit) {
     when (status) {
         is FfmpegPreflight.Available -> Unit
         null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

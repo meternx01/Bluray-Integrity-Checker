@@ -193,6 +193,31 @@ class VerificationPipelineTest {
     }
 
     @Test
+    fun playlistsAndControlFilesNeverReachFfmpeg() {
+        val files = arrayOf(
+            "BDMV/index.bdmv" to "i",
+            "BDMV/MovieObject.bdmv" to "mo",
+            "BDMV/PLAYLIST/00000.mpls" to "AAAA",
+            "BDMV/PLAYLIST/00800.mpls" to "BBBB",
+            "BDMV/CLIPINF/00000.clpi" to "c",
+            "BDMV/STREAM/00000.m2ts" to main,
+        )
+        val disc = rip(*files)
+        val hdd = rip(*files.map { if (it.first.endsWith("00800.mpls")) it.first to "BBBC" else it }.toTypedArray())
+        // ffmpeg can't parse playlists as media; if one ever reached streamhash it would come back PARSE_ERR.
+        val report = scan(DiscPair(disc, hdd, "D")) {
+            if (it.toString().endsWith(".m2ts", ignoreCase = true)) ok else StreamHashRun.ParseError("not a media file", "")
+        }.second.single()
+
+        assertTrue(calls.all { it.toString().endsWith(".m2ts", ignoreCase = true) }, "ffmpeg called on $calls")
+        assertTrue(report.results.none { it.status == FileStatus.PARSE_ERR })
+        assertEquals(FileStatus.MATCH, report.result("00000.mpls").status)
+        assertEquals(FileStatus.PATCHED_METADATA, report.result("00800.mpls").status)
+        assertEquals(DiscStatus.PASSED_WITH_WARNINGS, report.status)
+        assertEquals(1, writer.written.size)
+    }
+
+    @Test
     fun strictMetadataMismatchFails() {
         val disc = rip("BDMV/CLIPINF/00000.clpi" to "c1", "BDMV/STREAM/00000.m2ts" to main)
         val hdd = rip("BDMV/CLIPINF/00000.clpi" to "c2", "BDMV/STREAM/00000.m2ts" to main)
