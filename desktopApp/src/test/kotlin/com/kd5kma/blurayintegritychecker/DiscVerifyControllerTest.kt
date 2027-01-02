@@ -12,6 +12,11 @@ import com.kd5kma.blurayintegritychecker.verify.ScanConfig
 import com.kd5kma.blurayintegritychecker.verify.VerificationPipeline
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
@@ -56,9 +61,11 @@ class DiscVerifyControllerTest {
             VerificationPipeline(version, ScanConfig(smallFileThreshold = threshold, retryDelay = Duration.ZERO)) { streamHash() }
         }
 
-    private fun DiscVerifyController.runTo(disc: Path, hdd: Path): DiscVerifyState = runBlocking {
-        setDiscPath(disc.toString())
-        setHddPath(hdd.toString())
+    private fun DiscVerifyController.runTo(disc: Path, hdd: Path) = runTo(disc.toString(), hdd.toString())
+
+    private fun DiscVerifyController.runTo(disc: String, hdd: String): DiscVerifyState = runBlocking {
+        setDiscPath(disc)
+        setHddPath(hdd)
         start(ffmpeg, "ffmpeg")
         withTimeout(10_000) { state.first { !it.running } }
     }
@@ -86,13 +93,51 @@ class DiscVerifyControllerTest {
         val dir = rip(stream to "main")
         val c = controller()
         for ((disc, hdd) in listOf("" to dir.toString(), "Z:/no/such/disc-${System.nanoTime()}" to dir.toString(), dir.toString() to "$dir/")) {
-            c.setDiscPath(disc)
-            c.setHddPath(hdd)
-            c.start(ffmpeg, "ffmpeg")
-            assertNotNull(c.state.value.error, "expected error for disc='$disc' hdd='$hdd'")
-            assertFalse(c.state.value.running)
+            val s = c.runTo(disc, hdd)
+            assertNotNull(s.error, "expected error for disc='$disc' hdd='$hdd'")
         }
         assertEquals(0, pipelinesBuilt)
+    }
+
+    @Test
+    fun aliasOfSameRipIsRejected() {
+        val dir = rip(stream to "main")
+        val alias = Files.createTempDirectory("alias").resolve("link")
+        // Junctions need no admin rights on Windows; elsewhere a symlink is the equivalent alias.
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            val p = ProcessBuilder("cmd", "/c", "mklink", "/J", alias.toString(), dir.toString()).redirectErrorStream(true).start()
+            assertEquals(0, p.waitFor(), p.inputStream.bufferedReader().readText())
+        } else {
+            Files.createSymbolicLink(alias, dir)
+        }
+        val s = controller().runTo(dir.toString(), alias.toString())
+        assertEquals("Disc and HDD paths point to the same folder.", s.error)
+        assertEquals(0, pipelinesBuilt)
+    }
+
+    @Test
+    fun cancelWhileQueuedResetsRunning(): Unit = runBlocking {
+        val exec = Executors.newSingleThreadExecutor()
+        val gate = CountDownLatch(1)
+        exec.execute { gate.await() } // occupy the only thread so the verify job stays queued
+        val queued = CoroutineScope(SupervisorJob() + exec.asCoroutineDispatcher())
+        try {
+            val c = DiscVerifyController(queued) { _, _ -> error("job body must not run") }
+            c.setDiscPath(rip(stream to "main").toString())
+            c.setHddPath(rip(stream to "main").toString())
+            c.start(ffmpeg, "ffmpeg")
+            assertTrue(c.state.value.running)
+
+            val cancelling = launch(start = CoroutineStart.UNDISPATCHED) { c.cancel() } // cancels, then suspends in join
+            gate.countDown()
+            withTimeout(10_000) { cancelling.join() }
+
+            assertFalse(c.state.value.running)
+            assertEquals("Cancelled", c.state.value.error)
+        } finally {
+            queued.cancel()
+            exec.shutdownNow()
+        }
     }
 
     @Test
